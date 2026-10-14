@@ -15,6 +15,7 @@ from homeassistant.components.climate.const import (
     HVACMode,
 )
 from homeassistant.components.lock.const import LockState
+from homeassistant.components.light import ATTR_TRANSITION
 from homeassistant.components.media_player.const import (
     ATTR_INPUT_SOURCE,
     ATTR_MEDIA_VOLUME_LEVEL,
@@ -439,8 +440,8 @@ class ResSceneManager:
         # dispatcher notify
         async_dispatcher_send(self.hass, f"{DOMAIN}_scene_removed", scene_id)
 
-    async def apply_scene(self, scene_id) -> bool:
-        """Apply a saved scene"""
+    async def apply_scene(self, scene_id, transition: float | None = None) -> bool:
+        """Apply a saved scene, forwarding transition to supported entities."""
         if scene_id not in self.stored_data:
             _LOGGER.warning("Scene %s not found", scene_id)
             return False
@@ -464,7 +465,9 @@ class ResSceneManager:
         async def safe_apply(eid, info):
             nonlocal applied, skipped, failed
             try:
-                if await self.apply_state(eid, info, _options):
+                if await self.apply_state(
+                    eid, info, _options, transition=transition
+                ):
                     applied += 1
                 else:
                     skipped += 1
@@ -493,7 +496,14 @@ class ResSceneManager:
             )
         return failed == 0
 
-    async def apply_state(self, eid: str, info: dict, options: dict) -> bool:
+    async def apply_state(
+        self,
+        eid: str,
+        info: dict,
+        options: dict,
+        *,
+        transition: float | None = None,
+    ) -> bool:
         """
         Restore a single entity to its saved state and attributes by invoking the appropriate Home Assistant services.
 
@@ -505,6 +515,7 @@ class ResSceneManager:
             options (dict): Runtime options that affect restoration behavior. Recognized keys:
                 - "restore_light_attributes" (bool): If true, restore light attributes even when the saved state is STATE_OFF.
                 - "action_timeout" (float): Timeout in seconds used when waiting for expected state changes.
+            transition (float | None): Transition duration passed to domains that support it. Lights currently support this value. When omitted, the existing immediate transition behavior is preserved.
         """
         domain = eid.split(".")[0]
         if not isinstance(info, dict):
@@ -579,6 +590,7 @@ class ResSceneManager:
         if domain == "light":
             restore_attrs = options.get("restore_light_attributes", False)
             should_restore = (state == STATE_ON) or restore_attrs
+            light_transition = 0 if transition is None else transition
 
             allowed_attrs = None
             for attr, allowed_keys in ATTR_ATTRS.items():
@@ -606,7 +618,11 @@ class ResSceneManager:
                 safe_attrs.pop("brightness_pct")
 
             if should_restore:
-                data = {ATTR_ENTITY_ID: eid, "transition": 0, **safe_attrs}
+                data = {
+                    ATTR_ENTITY_ID: eid,
+                    ATTR_TRANSITION: light_transition,
+                    **safe_attrs,
+                }
                 result = await self.async_call_and_wait_state(
                     entity_id=eid,
                     domain="light",
@@ -625,7 +641,10 @@ class ResSceneManager:
                     )
 
             if state == STATE_OFF:
-                data = {ATTR_ENTITY_ID: eid, "transition": 0}
+                data = {
+                    ATTR_ENTITY_ID: eid,
+                    ATTR_TRANSITION: light_transition,
+                }
                 result = await self.async_call_and_wait_state(
                     entity_id=eid,
                     domain="light",

@@ -88,7 +88,13 @@ Activate it via:
 service: scene.turn_on
 target:
   entity_id: scene.res_evening_mode
+data:
+  transition: 5
 ```
+
+When specified, `transition` is applied to entities that support it (currently
+lights). Other entity domains are restored normally without receiving the
+unsupported option.
 
 ---
 

@@ -2,6 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+from homeassistant.components.light import ATTR_TRANSITION
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.exceptions import HomeAssistantError
 
@@ -9,6 +10,7 @@ from custom_components.res_scene.const import (
     UNAVAILABLE_ENTITY_POLICY_EXCLUDE,
     UNAVAILABLE_ENTITY_POLICY_KEEP_PREVIOUS,
 )
+from custom_components.res_scene.scene import ResSceneEntity
 from custom_components.res_scene.scene_manager import ResSceneManager
 
 
@@ -167,6 +169,61 @@ class ResSceneManagerTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(await manager.apply_scene("test"))
         self.assertEqual(manager.apply_state.await_count, 2)
+
+    async def test_scene_entity_forwards_transition(self):
+        manager = SimpleNamespace(apply_scene=AsyncMock(return_value=True))
+        entity = ResSceneEntity(self.hass, manager, "test")
+
+        await entity.async_activate(transition=4.5)
+
+        manager.apply_scene.assert_awaited_once_with("test", transition=4.5)
+
+    async def test_transition_is_applied_only_to_lights(self):
+        stored_data = {
+            "test": {
+                "light.target": {"state": STATE_ON, "attributes": {}},
+                "switch.target": {"state": STATE_ON, "attributes": {}},
+            }
+        }
+        self.hass.states = FakeStates(
+            {
+                "light.target": make_state("light.target", STATE_OFF),
+                "switch.target": make_state("switch.target", STATE_OFF),
+            }
+        )
+        manager = ResSceneManager(self.hass, self.store, stored_data)
+        manager.async_call_and_wait_state = AsyncMock(
+            return_value={"matched": True, "timeout": False}
+        )
+
+        with patch(
+            "custom_components.res_scene.scene_manager.asyncio.sleep", AsyncMock()
+        ):
+            self.assertTrue(await manager.apply_scene("test", transition=4.5))
+
+        light_call = manager.async_call_and_wait_state.await_args
+        self.assertEqual(light_call.kwargs["service_data"][ATTR_TRANSITION], 4.5)
+
+        switch_call = self.hass.services.async_call.await_args
+        self.assertNotIn(ATTR_TRANSITION, switch_call.args[2])
+
+    async def test_light_transition_defaults_to_zero(self):
+        self.hass.states = FakeStates(
+            {"light.target": make_state("light.target", STATE_OFF)}
+        )
+        manager = ResSceneManager(self.hass, self.store, {})
+        manager.async_call_and_wait_state = AsyncMock(
+            return_value={"matched": True, "timeout": False}
+        )
+
+        self.assertTrue(
+            await manager.apply_state(
+                "light.target", {"state": STATE_ON, "attributes": {}}, {}
+            )
+        )
+
+        light_call = manager.async_call_and_wait_state.await_args
+        self.assertEqual(light_call.kwargs["service_data"][ATTR_TRANSITION], 0)
 
     async def test_state_listener_is_removed_when_service_call_fails(self):
         manager = ResSceneManager(self.hass, self.store, {})

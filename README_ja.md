@@ -84,7 +84,12 @@ scene.evening_mode
 service: scene.turn_on
 target:
   entity_id: scene.evening_mode
+data:
+  transition: 5
 ```
+
+`transition` を指定すると、対応するエンティティ（現在はライト）にのみ適用されます。
+その他のドメインは、非対応のオプションを渡さず通常どおり復元します。
 
 ---
 

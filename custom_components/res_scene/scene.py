@@ -2,6 +2,7 @@ import logging
 from functools import cached_property
 from typing import Any
 
+from homeassistant.components.light import ATTR_TRANSITION
 from homeassistant.components.scene import Scene
 from homeassistant.helpers import entity_registry
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -89,5 +90,7 @@ class ResSceneEntity(Scene):
 
     async def async_activate(self, **kwargs: Any):
         """Restore saved state + attributes"""
-        await self.manager.apply_scene(self._scene_id)
+        await self.manager.apply_scene(
+            self._scene_id, transition=kwargs.get(ATTR_TRANSITION)
+        )
         _LOGGER.debug("ResScene '%s' restored.", self._scene_id)
