@@ -4,7 +4,14 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry
 from homeassistant.helpers.storage import Store
 
-from .const import ACTION_TIMEOUT_DEFAULT, DOMAIN, STORE_VERSION
+from .const import (
+    ACTION_TIMEOUT_DEFAULT,
+    ATTR_UNAVAILABLE_ENTITY_POLICY,
+    DOMAIN,
+    STORE_VERSION,
+    UNAVAILABLE_ENTITY_POLICIES,
+    UNAVAILABLE_ENTITY_POLICY_DEFAULT,
+)
 from .scene_manager import ResSceneManager
 
 PLATFORMS = ["scene", "select"]
@@ -60,6 +67,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
                 - snapshot_entities: (iterable[str]) Entity IDs to include.
                 - snapshot_areas: (iterable[str]) Area IDs whose entities will be included.
                 - snapshot_labels: (iterable[str]) Label IDs whose entities will be included.
+                - unavailable_entity_policy: How to handle unavailable or unknown entities.
                 - Any user option keys to override manager defaults.
 
         Raises:
@@ -121,8 +129,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
             for key, default in manager.get_user_options().items()
         }
 
+        unavailable_entity_policy = call.data.get(
+            ATTR_UNAVAILABLE_ENTITY_POLICY, UNAVAILABLE_ENTITY_POLICY_DEFAULT
+        )
+        if unavailable_entity_policy not in UNAVAILABLE_ENTITY_POLICIES:
+            raise HomeAssistantError(
+                f"Invalid {ATTR_UNAVAILABLE_ENTITY_POLICY}: "
+                f"{unavailable_entity_policy!r}. Expected one of: "
+                f"{', '.join(sorted(UNAVAILABLE_ENTITY_POLICIES))}."
+            )
+
         # Save scene
-        await manager.save_scene(scene_id, list(snapshot_entities), options)
+        await manager.save_scene(
+            scene_id,
+            list(snapshot_entities),
+            options,
+            unavailable_entity_policy=unavailable_entity_policy,
+        )
 
     async def delete_scene(call):
         """

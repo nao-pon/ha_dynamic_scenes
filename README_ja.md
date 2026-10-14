@@ -52,6 +52,7 @@
 |------|------|------|
 | `scene_id` | 必須 | 永続シーンの ID |
 | `snapshot_entities` | 必須 | スナップショット対象の entity_id リスト |
+| `unavailable_entity_policy` | 任意 | `keep_previous`（既定値）は以前の正常値を維持、`exclude` は利用不能なエンティティを除外 |
 
 **例**
 
@@ -63,7 +64,13 @@ data:
     - light.living_room
     - switch.aircon
     - media_player.tv
+  unavailable_entity_policy: exclude
 ````
+
+削除済みのエンティティは常に除外されます。その時点で取得できる状態だけを
+保存する場合は `exclude` を指定してください。既定値の `keep_previous` は、
+同名シーンの上書き時にエンティティが一時的に `unavailable` または `unknown`
+だった場合、以前保存した正常値を維持します。
 
 作成されるエンティティは:
 

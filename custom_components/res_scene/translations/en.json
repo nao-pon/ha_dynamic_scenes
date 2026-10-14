@@ -3,7 +3,7 @@
   "entity": {
     "errors": {
       "no_scene_id": "No 'scene_id' was provided. The field 'scene_id' is required to create a persistent scene.",
-      "no_valid_entities": "No valid entities were found. At least one entity, area, or label must resolve to existing entities."
+      "no_valid_entities": "No usable entities were found. At least one selected entity must exist, be available, and use a supported domain."
     }
   },
   "services": {
@@ -26,6 +26,10 @@
         "snapshot_labels": {
           "name": "Snapshot Labels",
           "description": "List of labels. All entities assigned to these labels will be snapshotted."
+        },
+        "unavailable_entity_policy": {
+          "name": "Unavailable entity policy",
+          "description": "Use keep_previous to retain a previously saved valid state, or exclude to omit unavailable and unknown entities from this snapshot."
         },
         "options": {
           "name": "Options",
@@ -71,4 +75,3 @@
     }
   }
 }
-

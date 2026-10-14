@@ -55,6 +55,7 @@ Create a persistent scene by capturing the current state of the specified entiti
 | `scene_id` | Yes | Identifier for the persistent scene |
 | `snapshot_entities` | Yes | List of entity IDs to snapshot |
 | `restore_light_attributes` | No | Restore light attributes |
+| `unavailable_entity_policy` | No | `keep_previous` (default) retains the previous valid snapshot; `exclude` omits unavailable or unknown entities |
 
 **Example**
 
@@ -67,7 +68,13 @@ data:
     - switch.aircon
     - media_player.tv
   restore_light_attributes: true
+  unavailable_entity_policy: exclude
 ````
+
+Deleted entities are always excluded. Use `exclude` when the scene must represent
+only the state available at the time it is created. The default `keep_previous`
+preserves compatibility by retaining a previous valid value when an entity is
+temporarily `unavailable` or `unknown` while overwriting the same scene.
 
 Once created, this scene becomes available as:
 

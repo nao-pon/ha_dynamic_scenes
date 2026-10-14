@@ -51,10 +51,16 @@ from homeassistant.const import (
     STATE_UNKNOWN,
 )
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_state_change_event
 
-from .const import ACTION_TIMEOUT_DEFAULT, DOMAIN
+from .const import (
+    ACTION_TIMEOUT_DEFAULT,
+    DOMAIN,
+    UNAVAILABLE_ENTITY_POLICY_DEFAULT,
+    UNAVAILABLE_ENTITY_POLICY_KEEP_PREVIOUS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -160,27 +166,28 @@ class ResSceneManager:
             hass, [entity_id], _state_changed
         )
 
-        # call service
-        await hass.services.async_call(
-            domain,
-            service,
-            service_data or {},
-            target={ATTR_ENTITY_ID: entity_id},
-            blocking=False,
-        )
-
         try:
-            result = await asyncio.wait_for(future, timeout)
-        except asyncio.TimeoutError:
-            result = {
-                ATTR_ENTITY_ID: entity_id,
-                "old_value": None,
-                "new_value": None,
-                "old_state": None,
-                "new_state": None,
-                "matched": False,
-                "timeout": True,
-            }
+            # call service
+            await hass.services.async_call(
+                domain,
+                service,
+                service_data or {},
+                target={ATTR_ENTITY_ID: entity_id},
+                blocking=False,
+            )
+
+            try:
+                result = await asyncio.wait_for(future, timeout)
+            except asyncio.TimeoutError:
+                result = {
+                    ATTR_ENTITY_ID: entity_id,
+                    "old_value": None,
+                    "new_value": None,
+                    "old_state": None,
+                    "new_state": None,
+                    "matched": False,
+                    "timeout": True,
+                }
         finally:
             remove_listener()
 
@@ -225,12 +232,17 @@ class ResSceneManager:
         _LOGGER.info("Restored %s scenes", len(self.stored_data))
 
     async def save_scene(
-        self, scene_id: str, snapshot_entities: list, options: dict | None = None
+        self,
+        scene_id: str,
+        snapshot_entities: list,
+        options: dict | None = None,
+        *,
+        unavailable_entity_policy: str = UNAVAILABLE_ENTITY_POLICY_DEFAULT,
     ):
         """
         Save a snapshot of the specified entities' states and attributes under the given scene id.
 
-        Takes current states for each entity in snapshot_entities and persists them as a scene. When enabled via options, lights that are off may be briefly toggled to capture full attributes (color, brightness, etc.). If an entity's current state is unavailable, a previously stored state for the same scene will be used when that previous state is valid. Persists the scene to storage and dispatches a scene-added signal.
+        Takes current states for each entity in snapshot_entities and persists them as a scene. When enabled via options, lights that are off may be briefly toggled to capture full attributes (color, brightness, etc.). Unavailable and unknown entities are either excluded or restored from a previous valid snapshot according to unavailable_entity_policy. Deleted entities are always excluded. Persists the scene to storage and dispatches a scene-added signal.
 
         Parameters:
             scene_id (str): Identifier to store the scene under.
@@ -238,6 +250,7 @@ class ResSceneManager:
             options (dict | None): Optional scene-specific options (merged with user options). Recognized keys include:
                 - "action_timeout" (float): timeout in seconds for actions used to capture attributes.
                 - "restore_light_attributes" (bool): if true, attempt to capture full light attributes by briefly turning lights on/off.
+            unavailable_entity_policy (str): "keep_previous" preserves a previous valid snapshot for unavailable or unknown entities; "exclude" omits them.
         """
         _options = deepcopy(self._user_options)
         _options.update(options or {})
@@ -255,26 +268,32 @@ class ResSceneManager:
             Returns:
                 dict: {"state_obj": <state object>, "save_state": <state str>} containing the captured state object and the saved state string if the snapshot succeeded, or None if the snapshot failed.
             """
-            results = await self.async_run_actions_sequentially(
-                [
-                    {
-                        ATTR_DOMAIN: "light",
-                        ATTR_SERVICE: SERVICE_TURN_ON,
-                        ATTR_ENTITY_ID: eid,
-                        ATTR_SERVICE_DATA: {"transition": 0},
-                        "expected": STATE_ON,
-                        "timeout": timeout,
-                    },
-                    {
-                        ATTR_DOMAIN: "light",
-                        ATTR_SERVICE: SERVICE_TURN_OFF,
-                        ATTR_ENTITY_ID: eid,
-                        ATTR_SERVICE_DATA: {"transition": 0},
-                        "expected": STATE_OFF,
-                        "timeout": timeout,
-                    },
-                ]
-            )
+            try:
+                results = await self.async_run_actions_sequentially(
+                    [
+                        {
+                            ATTR_DOMAIN: "light",
+                            ATTR_SERVICE: SERVICE_TURN_ON,
+                            ATTR_ENTITY_ID: eid,
+                            ATTR_SERVICE_DATA: {"transition": 0},
+                            "expected": STATE_ON,
+                            "timeout": timeout,
+                        },
+                        {
+                            ATTR_DOMAIN: "light",
+                            ATTR_SERVICE: SERVICE_TURN_OFF,
+                            ATTR_ENTITY_ID: eid,
+                            ATTR_SERVICE_DATA: {"transition": 0},
+                            "expected": STATE_OFF,
+                            "timeout": timeout,
+                        },
+                    ]
+                )
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning(
+                    "Failed to capture light attributes for %s, skip: %s", eid, err
+                )
+                return None
             turn_on_result = results[0]
             turn_off_result = results[1]
             if turn_on_result.get("timeout") or not turn_on_result.get("matched"):
@@ -297,6 +316,7 @@ class ResSceneManager:
             return {"state_obj": turn_on_result.get("new_state"), "save_state": state}
 
         tasks = []
+        fallback_candidates = set()
         for eid in snapshot_entities:
             domain = eid.split(".")[0]
             if domain in (
@@ -313,20 +333,39 @@ class ResSceneManager:
                 )
                 continue
 
-            if state_obj := self.hass.states.get(eid):
+            state_obj = self.hass.states.get(eid)
+            if state_obj is None:
+                _LOGGER.info("Skipping deleted or missing entity %s", eid)
+                continue
+
+            if state_obj.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
                 if (
-                    _options.get("restore_light_attributes")
-                    and domain == "light"
-                    and state_obj.state == STATE_OFF
+                    unavailable_entity_policy
+                    == UNAVAILABLE_ENTITY_POLICY_KEEP_PREVIOUS
                 ):
-                    # Make async snapshot task
-                    tasks.append(snapshot_light(eid, STATE_OFF))
+                    fallback_candidates.add(eid)
                 else:
-                    # Add what is readily available immediately
-                    states[eid] = {
-                        ATTR_STATE: state_obj.state,
-                        "attributes": deepcopy(state_obj.attributes),
-                    }
+                    _LOGGER.info(
+                        "Excluding %s from scene '%s' because its state is %s",
+                        eid,
+                        scene_id,
+                        state_obj.state,
+                    )
+                continue
+
+            if (
+                _options.get("restore_light_attributes")
+                and domain == "light"
+                and state_obj.state == STATE_OFF
+            ):
+                # Make async snapshot task
+                tasks.append(snapshot_light(eid, STATE_OFF))
+            else:
+                # Add what is readily available immediately
+                states[eid] = {
+                    ATTR_STATE: state_obj.state,
+                    "attributes": deepcopy(state_obj.attributes),
+                }
 
         # Run in parallel and combine the results
         if tasks:
@@ -343,12 +382,17 @@ class ResSceneManager:
                         "attributes": deepcopy(state_obj.attributes),
                     }
 
-        # Restore a saved state if the specified entity's data is unavailable
+        # Restore a previous valid state only for entities that are currently
+        # unavailable or unknown and explicitly use the compatibility policy.
         for prev_eid, prev_state in self.stored_data.get(scene_id, {}).items():
-            if prev_eid in snapshot_entities and (
-                prev_eid not in states
-                or states.get(prev_eid, {}).get(ATTR_STATE) == STATE_UNAVAILABLE
-            ):
+            if prev_eid in fallback_candidates:
+                if not isinstance(prev_state, dict):
+                    _LOGGER.warning(
+                        "Skipping invalid fallback data for %s in scene '%s'",
+                        prev_eid,
+                        scene_id,
+                    )
+                    continue
                 # Only use fallback if the previous state itself is valid
                 if prev_state.get(ATTR_STATE) not in (
                     STATE_UNAVAILABLE,
@@ -367,6 +411,13 @@ class ResSceneManager:
                         prev_eid,
                         scene_id,
                     )
+
+        if not states:
+            raise HomeAssistantError(
+                "No usable entities found.",
+                translation_key="no_valid_entities",
+                translation_domain=DOMAIN,
+            )
 
         if options is not None:
             states["_options"] = options
@@ -406,27 +457,43 @@ class ResSceneManager:
         else:
             _options.update(saved_options)
 
-        success = True
+        applied = 0
+        skipped = 0
+        failed = 0
 
         async def safe_apply(eid, info):
-            nonlocal success
+            nonlocal applied, skipped, failed
             try:
-                await self.apply_state(eid, info, _options)
+                if await self.apply_state(eid, info, _options):
+                    applied += 1
+                else:
+                    skipped += 1
             except Exception as e:  # noqa: BLE001
-                success = False
+                failed += 1
                 _LOGGER.error(
                     "Failed to apply state for %s in scene %s: %s", eid, scene_id, e
                 )
 
         await asyncio.gather(*(safe_apply(eid, info) for eid, info in states.items()))
 
-        if success:
-            _LOGGER.info("Applied scene %s successfully", scene_id)
+        if failed == 0:
+            _LOGGER.info(
+                "Applied scene %s successfully: %s applied, %s skipped",
+                scene_id,
+                applied,
+                skipped,
+            )
         else:
-            _LOGGER.warning("Scene %s applied with errors", scene_id)
-        return success
+            _LOGGER.warning(
+                "Scene %s applied with errors: %s applied, %s skipped, %s failed",
+                scene_id,
+                applied,
+                skipped,
+                failed,
+            )
+        return failed == 0
 
-    async def apply_state(self, eid: str, info: dict, options: dict):
+    async def apply_state(self, eid: str, info: dict, options: dict) -> bool:
         """
         Restore a single entity to its saved state and attributes by invoking the appropriate Home Assistant services.
 
@@ -440,24 +507,37 @@ class ResSceneManager:
                 - "action_timeout" (float): Timeout in seconds used when waiting for expected state changes.
         """
         domain = eid.split(".")[0]
+        if not isinstance(info, dict):
+            _LOGGER.warning("Saved data for %s is invalid, skip.", eid)
+            return False
+
         state = info.get(ATTR_STATE)
         target = {ATTR_ENTITY_ID: eid}
         attrs = {}
-        for _key, _value in info.get("attributes", {}).items():
+        saved_attrs = info.get("attributes", {})
+        if not isinstance(saved_attrs, dict):
+            _LOGGER.warning("Saved attributes for %s are invalid, skip.", eid)
+            return False
+        for _key, _value in saved_attrs.items():
             if _value is not None:
                 attrs[_key] = _value
 
-        if not state:
-            _LOGGER.warning("Saved state is None, skip.")
-            return
+        if state in (None, "", STATE_UNAVAILABLE, STATE_UNKNOWN):
+            _LOGGER.warning("Saved state for %s is unusable (%r), skip.", eid, state)
+            return False
 
         target_state = self.hass.states.get(eid)
         if target_state is None or target_state.state in (
             STATE_UNAVAILABLE,
             STATE_UNKNOWN,
         ):
-            _LOGGER.warning("Target entity is unusable.")
-            return
+            current_state = target_state.state if target_state is not None else None
+            _LOGGER.info(
+                "Target entity %s is unavailable or missing (%r), skip.",
+                eid,
+                current_state,
+            )
+            return False
 
         # skip non-restorable domains
         if domain in (
@@ -470,12 +550,12 @@ class ResSceneManager:
             "script",
         ):
             _LOGGER.debug("Domain %s is not restorable, skip.", domain)
-            return
+            return False
 
         # check state
         if domain == "lock" and state not in ("locked", "unlocked"):
             _LOGGER.debug("Domain %s is not restorable state %s , skip.", domain, state)
-            return
+            return False
 
         timeout = options.get("action_timeout", ACTION_TIMEOUT_DEFAULT)
 
@@ -649,7 +729,7 @@ class ResSceneManager:
                 service = SERVICE_MEDIA_STOP
             else:
                 _LOGGER.warning("Unknown media_player state: %s", state)
-                return
+                return False
             await call_service(domain, service, {ATTR_ENTITY_ID: eid}, target)
 
             if ATTR_MEDIA_VOLUME_LEVEL in attrs:
@@ -694,7 +774,7 @@ class ResSceneManager:
                 value = float(state)
             except (ValueError, TypeError):
                 _LOGGER.warning("Invalid input_number state for %s: %r", eid, state)
-                return
+                return False
             await call_service(
                 "input_number",
                 "set_value",
@@ -719,6 +799,9 @@ class ResSceneManager:
 
         else:
             _LOGGER.debug("Domain %s not handled, skip.", domain)
+            return False
+
+        return True
 
     def get_scene(self, scene_id: str):
         """

@@ -39,6 +39,16 @@ create:
       example:
         - nighttime
         - security
+    unavailable_entity_policy:
+      name: Unavailable entity policy
+      description: Choose whether unavailable or unknown entities keep their previously saved state or are excluded from this snapshot.
+      required: false
+      default: keep_previous
+      selector:
+        select:
+          options:
+            - keep_previous
+            - exclude
     options:
       name: Options
       description: Additional options for scene creation.

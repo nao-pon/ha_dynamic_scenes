@@ -3,7 +3,7 @@
   "entity": {
     "errors": {
       "no_scene_id": "'scene_id' が指定されていません。永続シーンを作成するには 'scene_id' の指定が必須です。",
-      "no_valid_entities": "有効なエンティティがありません。少なくとも1つ以上のエンティティ、エリア、またはラベルが有効なエンティティに解決される必要があります。"
+      "no_valid_entities": "保存可能なエンティティがありません。選択対象に、存在していて利用可能な対応ドメインのエンティティが1つ以上必要です。"
     }
   },
   "services": {
@@ -27,7 +27,11 @@
           "name": "スナップショット対象ラベル",
           "description": "各ラベルに紐づくすべてのエンティティがスナップショットされます。"
         },
-          "options": {
+        "unavailable_entity_policy": {
+          "name": "利用不能エンティティの扱い",
+          "description": "keep_previous は以前保存した正常な状態を維持し、exclude は unavailable または unknown のエンティティを今回のスナップショットから除外します。"
+        },
+        "options": {
           "name": "オプション",
           "description": "シーン作成に関する追加オプションです。"
         },
